@@ -667,8 +667,9 @@ contract LiquidityProtection is ILiquidityProtection, Utils, Owned, ReentrancyGu
         // calculate the protected amount of reserve tokens plus accumulated fee
         targetAmount = _protectedAmountPlusFee(poolAmount, poolRate, addSpotRate, removeSpotRate);
 
-        // for the network token, return the target amount
+        // for the network token, return the target amount, capped by the amount provided upon adding liquidity
         if (_isNetworkToken(reserveToken)) {
+            targetAmount = Math.min(targetAmount, reserveAmount);
             return (targetAmount, targetAmount);
         }
 
