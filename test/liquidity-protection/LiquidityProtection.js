@@ -1515,6 +1515,76 @@ describe('LiquidityProtection', () => {
                             expect(protectionNetworkBalance).to.equal(BigNumber.from(0));
                         });
 
+                        for (const factor of [2, 10, 1000]) {
+                            // eslint-disable-next-line max-len
+                            it(`verifies that the caller cannot remove more than the initial amount when the reserve balances are ${factor} times larger`, async () => {
+                                let reserveAmount = BigNumber.from(5000);
+                                await baseToken.transfer(accounts[1].address, 5000);
+                                await addProtectedLiquidity(
+                                    poolToken.address,
+                                    baseToken,
+                                    baseTokenAddress,
+                                    reserveAmount,
+                                    false,
+                                    accounts[1]
+                                );
+
+                                reserveAmount = BigNumber.from(1000);
+                                await addProtectedLiquidity(
+                                    poolToken.address,
+                                    networkToken,
+                                    networkToken.address,
+                                    reserveAmount
+                                );
+                                const protectionIds = await liquidityProtectionStore.protectedLiquidityIds(
+                                    owner.address
+                                );
+                                const protectionId = protectionIds[0];
+
+                                // increase both of the reserve balances without changing the rate between them
+                                const baseBalance = await converter.reserveBalance(baseTokenAddress);
+                                const networkBalance = await converter.reserveBalance(networkToken.address);
+                                await baseToken.transfer(converter.address, baseBalance.mul(factor - 1));
+                                await networkToken.transfer(converter.address, networkBalance.mul(factor - 1));
+                                await converter.syncReserveBalances();
+
+                                expect(await converter.reserveBalance(baseTokenAddress)).to.equal(
+                                    baseBalance.mul(factor)
+                                );
+                                expect(await converter.reserveBalance(networkToken.address)).to.equal(
+                                    networkBalance.mul(factor)
+                                );
+
+                                const timestamp = now.add(duration.seconds(1));
+                                await liquidityProtection.setTime(timestamp);
+
+                                expect(await liquidityProtection.positionValue(protectionId)).to.equal(reserveAmount);
+
+                                const amounts = await liquidityProtection.removeLiquidityReturn(
+                                    protectionId,
+                                    PPM_RESOLUTION,
+                                    timestamp
+                                );
+                                expect(amounts[0]).to.equal(reserveAmount);
+                                expect(amounts[1]).to.equal(reserveAmount);
+
+                                const prevTotalSupply = await networkToken.totalSupply();
+                                const prevBalance = await networkToken.balanceOf(owner.address);
+                                const prevGovBalance = await govToken.balanceOf(owner.address);
+
+                                await govToken.approve(liquidityProtection.address, reserveAmount);
+                                await liquidityProtection.removeLiquidity(protectionId, PPM_RESOLUTION);
+
+                                // verify that the amount of minted network tokens equals the initial amount
+                                expect(await networkToken.totalSupply()).to.equal(prevTotalSupply.add(reserveAmount));
+                                expect(await getLockedBalance(owner.address)).to.equal(reserveAmount);
+                                expect(await networkToken.balanceOf(owner.address)).to.equal(prevBalance);
+                                expect(await govToken.balanceOf(owner.address)).to.equal(
+                                    prevGovBalance.sub(reserveAmount)
+                                );
+                            });
+                        }
+
                         it('should revert when attempting to remove a portion of the liquidity', async () => {
                             let reserveAmount = BigNumber.from(5000);
                             await baseToken.transfer(accounts[1].address, 5000);
@@ -1628,6 +1698,7 @@ describe('LiquidityProtection', () => {
                                             });
 
                                             const isLoss = (rateChange !== 0 || positionsValue > 100) && reserve === 0;
+                                            const isCapped = withFee && reserve === 1; // reserveToken1 == networkToken
                                             const shouldLock = reserve === 1; // reserveToken1 == networkToken
 
                                             if (isLoss) {
@@ -1692,6 +1763,71 @@ describe('LiquidityProtection', () => {
 
                                                     expect(balance.sub(prevBalance).add(lockedBalance)).to.be.lt(
                                                         reserveAmount
+                                                    );
+                                                });
+                                            } else if (isCapped) {
+                                                // eslint-disable-next-line max-len
+                                                it('verifies that removeLiquidityReturn returns an amount that is equal to the initial amount', async () => {
+                                                    const protectionIds =
+                                                        await liquidityProtectionStore.protectedLiquidityIds(
+                                                            owner.address
+                                                        );
+                                                    const protectionId = protectionIds[protectionIds.length - 1];
+
+                                                    const amount = (
+                                                        await liquidityProtection.removeLiquidityReturn(
+                                                            protectionId,
+                                                            PPM_RESOLUTION,
+                                                            timestamp
+                                                        )
+                                                    )[0];
+
+                                                    expect(amount).to.equal(reserveAmount);
+                                                });
+
+                                                // eslint-disable-next-line max-len
+                                                it('verifies that removeLiquidity returns an amount that is equal to the initial amount', async () => {
+                                                    const protectionIds =
+                                                        await liquidityProtectionStore.protectedLiquidityIds(
+                                                            owner.address
+                                                        );
+                                                    const protectionId = protectionIds[protectionIds.length - 1];
+                                                    let protection = await liquidityProtectionStore.protectedLiquidity(
+                                                        protectionId
+                                                    );
+                                                    protection = getProtection(protection);
+
+                                                    const prevBalance = await getBalance(
+                                                        reserveToken1,
+                                                        reserveToken1.address,
+                                                        owner.address
+                                                    );
+                                                    const prevTotalSupply = await networkToken.totalSupply();
+
+                                                    await govToken.approve(
+                                                        liquidityProtection.address,
+                                                        protection.reserveAmount
+                                                    );
+                                                    await liquidityProtection.setTime(
+                                                        timestamp.add(duration.seconds(1))
+                                                    );
+                                                    await liquidityProtection.removeLiquidity(
+                                                        protectionId,
+                                                        PPM_RESOLUTION
+                                                    );
+                                                    const balance = await getBalance(
+                                                        reserveToken1,
+                                                        reserveToken1.address,
+                                                        owner.address
+                                                    );
+
+                                                    const lockedBalance = await getLockedBalance(owner.address);
+
+                                                    expect(balance.sub(prevBalance).add(lockedBalance)).to.equal(
+                                                        reserveAmount
+                                                    );
+                                                    expect(await networkToken.totalSupply()).to.equal(
+                                                        prevTotalSupply.add(reserveAmount)
                                                     );
                                                 });
                                             } else if (withFee) {
@@ -2937,18 +3073,18 @@ describe('LiquidityProtection', () => {
                                 } else if (!config.increaseRate && config.generateFee) {
                                     test = (actual, expected) =>
                                         condOrAlmostEqual(
-                                            actual.gt(expected),
+                                            actual.eq(expected),
                                             actual,
                                             expected,
-                                            { 1: '0.002', 3: '0.002' }[converterType]
+                                            { 1: '0.0', 3: '0.0' }[converterType]
                                         );
                                 } else if (config.increaseRate && !config.generateFee && numOfDays < 100) {
                                     test = (actual, expected) =>
                                         condOrAlmostEqual(
-                                            actual.eq(expected.add(1)), // either 1 wei more than expected
+                                            actual.eq(expected),
                                             actual,
                                             expected,
-                                            { 1: '0.0', 3: '0.0' }[converterType] // or exactly as expected
+                                            { 1: '0.0', 3: '0.0' }[converterType]
                                         );
                                 } else if (config.increaseRate && !config.generateFee && numOfDays >= 100) {
                                     test = (actual, expected) =>
